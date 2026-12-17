@@ -17,6 +17,7 @@ TASK_KEY = "memory_query_rewrite"
 
 _MAX_INPUT_CHARS = 4_000
 _MAX_QUERY_CHARS = 320
+_DEFAULT_MAX_TOKENS = 1024
 _OUTPUT_PREFIX_RE = re.compile(r"^(?:retrieval\s+query|memory\s+query|query|question)\s*:\s*", re.IGNORECASE)
 _QUESTION_START_RE = re.compile(
     r"^(?:what|which|who|where|when|why|how|is|are|was|were|do|does|did|"
@@ -66,6 +67,14 @@ def _extract_response_text(response: Any) -> str:
     return "".join(t for t in texts if isinstance(t, str))
 
 
+def _extract_finish_reason(response: Any) -> str | None:
+    try:
+        finish_reason = response.choices[0].finish_reason
+    except (AttributeError, IndexError, TypeError):
+        return None
+    return finish_reason if isinstance(finish_reason, str) else None
+
+
 def _normalize_rewrite(text: str) -> str:
     candidate = (text or "").strip()
     if candidate.startswith("```") and candidate.endswith("```"):
@@ -106,11 +115,21 @@ def rewrite_memory_query(user_message: str) -> str:
                                             f"{json.dumps(bounded, ensure_ascii=False)}"},
             ],
             temperature=0,
-            max_tokens=96,
+            max_tokens=_DEFAULT_MAX_TOKENS,
         )
         rewritten = _normalize_rewrite(_extract_response_text(response))
         if not rewritten:
-            logger.debug("Memory query rewrite returned an invalid or empty question")
+            finish_reason = _extract_finish_reason(response)
+            if finish_reason == "length":
+                logger.warning(
+                    "Memory query rewrite exhausted max_tokens=%d before producing a valid question "
+                    "(finish_reason=length); consider overriding auxiliary.%s.extra_body or using a "
+                    "non-reasoning model",
+                    _DEFAULT_MAX_TOKENS,
+                    TASK_KEY,
+                )
+            else:
+                logger.debug("Memory query rewrite returned an invalid or empty question")
         return rewritten
     except Exception as exc:
         logger.debug("Memory query rewrite failed: %s", exc)
